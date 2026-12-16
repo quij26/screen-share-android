@@ -3,11 +3,15 @@ package com.screenshare.app;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -37,7 +41,7 @@ public class MainActivity extends Activity {
         root.setPadding(p, p, p, p);
         root.setBackgroundColor(0xFF05070D);
         root.addView(text("Screen Share", 34, true));
-        root.addView(text("Mobile is the main connector. Same Wi-Fi / tether only. Tap the PC casting device, match the number on both screens, approve on PC, then share the whole Android screen and every app.", 17, false));
+        root.addView(text("Mobile is the main connector. Same Wi-Fi / tether only. Tap the PC casting device, match the number on both screens, approve Allow Yes on PC, then share the whole Android screen and every app. Allow notifications and background battery.", 17, false));
         root.addView(text("Connected casting devices", 22, true));
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -45,6 +49,9 @@ public class MainActivity extends Activity {
         Button refresh = button("Refresh devices");
         refresh.setOnClickListener(v -> refreshDevices());
         root.addView(refresh);
+        Button allow = button("Allow notifications + background");
+        allow.setOnClickListener(v -> allowAll());
+        root.addView(allow);
         match = text("", 44, true);
         match.setGravity(17);
         root.addView(match);
@@ -55,25 +62,37 @@ public class MainActivity extends Activity {
         startBtn.setTextColor(0xFFFFFFFF);
         startBtn.setOnClickListener(v -> startShare());
         root.addView(startBtn);
-        Button stop = button("Stop sharing");
+        Button stop = button("STOP SHARING");
+        stop.setBackgroundColor(0xFFD93025);
+        stop.setTextColor(0xFFFFFFFF);
         stop.setOnClickListener(v -> {
             Intent i = new Intent(this, CaptureService.class);
             i.setAction("STOP");
             startService(i);
-            status.setText("Stopped.");
+            status.setText("Sharing stopped.");
         });
         root.addView(stop);
         scroll.addView(root);
         setContentView(scroll);
-        if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 7);
-        }
+        allowAll();
         refreshDevices();
     }
 
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+    private void allowAll() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 7);
+        }
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            }
+        } catch (Exception ignored) {}
     }
+
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
     private TextView text(String s, int size, boolean bold) {
         TextView t = new TextView(this);
@@ -104,7 +123,7 @@ public class MainActivity extends Activity {
                 handler.post(() -> {
                     list.removeAllViews();
                     if (a == null || a.length() == 0) {
-                        status.setText("No PC casting device found. Open Screen Share on the PC, same Wi-Fi / tether, then Refresh.");
+                        status.setText("No PC casting device found. Open Screen Share on the PC, same Wi-Fi / tether, allow notifications/firewall private network, then Refresh.");
                         return;
                     }
                     for (int i = 0; i < a.length(); i++) {
@@ -141,7 +160,7 @@ public class MainActivity extends Activity {
                 String pairId = r.optString("pair_id");
                 handler.post(() -> {
                     match.setText(number);
-                    status.setText("Match number " + number + " on phone and PC. Approve on " + selectedName + ".");
+                    status.setText("Match number " + number + " on phone and PC. Approve Allow Yes on " + selectedName + ".");
                 });
                 pollPair(pairId);
             } catch (Exception e) {
@@ -158,7 +177,7 @@ public class MainActivity extends Activity {
                     String st = s.optString("status");
                     if ("approved".equals(st)) {
                         approvedCode = s.optString("code");
-                        handler.post(() -> status.setText("Matched and approved on " + selectedName + ". Tap START WHOLE SCREEN and allow permission."));
+                        handler.post(() -> status.setText("Matched and approved on " + selectedName + ". Tap START WHOLE SCREEN and allow Entire screen."));
                         return;
                     }
                     if ("rejected".equals(st) || "expired".equals(st)) {
@@ -175,11 +194,17 @@ public class MainActivity extends Activity {
 
     private void startShare() {
         if (selectedId.isEmpty() || approvedCode.isEmpty()) {
-            status.setText("First tap the PC casting device, match the number on both screens, and approve on PC. No match, no connect.");
+            status.setText("First tap the PC casting device, match the number on both screens, and approve Allow Yes on PC. No match, no connect.");
             return;
         }
         MediaProjectionManager m = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-        startActivityForResult(m.createScreenCaptureIntent(), 1001);
+        Intent intent;
+        if (Build.VERSION.SDK_INT >= 34) {
+            intent = m.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay());
+        } else {
+            intent = m.createScreenCaptureIntent();
+        }
+        startActivityForResult(intent, 1001);
     }
 
     @Override
@@ -195,9 +220,9 @@ public class MainActivity extends Activity {
             i.putExtra("data", data);
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
             else startService(i);
-            status.setText("Sharing whole Android screen to " + selectedName + ". Switch to any app.");
+            status.setText("Sharing whole Android screen to " + selectedName + ". Switch to any app. Use STOP SHARING to turn off.");
         } else if (req == 1001) {
-            status.setText("Screen-share permission was not allowed.");
+            status.setText("Screen-share permission was not allowed. Choose Entire screen and Start now.");
         }
     }
 }
