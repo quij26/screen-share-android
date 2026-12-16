@@ -3,12 +3,14 @@ package com.screenshare.app;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.media.projection.MediaProjection;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
 
@@ -41,24 +43,27 @@ public class CaptureService extends Service {
     private SurfaceTextureHelper helper;
     private EglBase egl;
     private PeerConnectionFactory factory;
+    private PowerManager.WakeLock wakeLock;
     private boolean offerSent = false;
 
-    @Override
-    public IBinder onBind(Intent i) { return null; }
+    @Override public IBinder onBind(Intent i) { return null; }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && "STOP".equals(intent.getAction())) {
+            stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }
         createChannel();
-        Notification n = notification("Screen Share pairing", "Starting whole-screen share...");
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-        } else {
-            startForeground(1, n);
-        }
+        Notification n = notification("Screen Share", "Preparing whole-screen share...");
+        if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        else startForeground(1, n);
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ScreenShare:Capture");
+            wakeLock.acquire(4 * 60 * 60 * 1000L);
+        } catch (Exception ignored) {}
         String device = intent.getStringExtra("device");
         String code = intent.getStringExtra("code");
         int hostW = intent.getIntExtra("hostW", 1920);
@@ -71,13 +76,20 @@ public class CaptureService extends Service {
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager m = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            m.createNotificationChannel(new NotificationChannel("share", "Screen Share", NotificationManager.IMPORTANCE_LOW));
+            NotificationChannel ch = new NotificationChannel("share", "Screen Share", NotificationManager.IMPORTANCE_DEFAULT);
+            ch.setDescription("Pairing and whole-screen sharing");
+            m.createNotificationChannel(ch);
         }
     }
 
     private Notification notification(String title, String body) {
+        Intent stopIntent = new Intent(this, CaptureService.class);
+        stopIntent.setAction("STOP");
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent stopPending = PendingIntent.getService(this, 2, stopIntent, flags);
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, "share") : new Notification.Builder(this);
-        return b.setContentTitle(title).setContentText(body).setSmallIcon(android.R.drawable.presence_video_online).setOngoing(true).build();
+        return b.setContentTitle(title).setContentText(body).setSmallIcon(android.R.drawable.presence_video_online).setOngoing(true).addAction(android.R.drawable.ic_menu_close_clear_cancel, "STOP SHARING", stopPending).build();
     }
 
     private void updateNotification(String body) {
@@ -89,10 +101,7 @@ public class CaptureService extends Service {
         PeerConnectionFactory.InitializationOptions init = PeerConnectionFactory.InitializationOptions.builder(this).createInitializationOptions();
         PeerConnectionFactory.initialize(init);
         egl = EglBase.create();
-        factory = PeerConnectionFactory.builder()
-                .setVideoEncoderFactory(new DefaultVideoEncoderFactory(egl.getEglBaseContext(), true, true))
-                .setVideoDecoderFactory(new DefaultVideoDecoderFactory(egl.getEglBaseContext()))
-                .createPeerConnectionFactory();
+        factory = PeerConnectionFactory.builder().setVideoEncoderFactory(new DefaultVideoEncoderFactory(egl.getEglBaseContext(), true, true)).setVideoDecoderFactory(new DefaultVideoDecoderFactory(egl.getEglBaseContext())).createPeerConnectionFactory();
         capturer = new ScreenCapturerAndroid(data, new MediaProjection.Callback() {
             @Override public void onStop() { stopSelf(); }
         });
@@ -112,7 +121,7 @@ public class CaptureService extends Service {
         config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
         pc = factory.createPeerConnection(config, new PeerConnection.Observer() {
             public void onSignalingChange(PeerConnection.SignalingState s) {}
-            public void onIceConnectionChange(PeerConnection.IceConnectionState s) { updateNotification("Connection: " + s); }
+            public void onIceConnectionChange(PeerConnection.IceConnectionState s) { updateNotification("Connection: " + s + " - tap STOP SHARING to turn off"); }
             public void onIceConnectionReceivingChange(boolean b) {}
             public void onIceGatheringChange(PeerConnection.IceGatheringState s) {
                 if (s == PeerConnection.IceGatheringState.COMPLETE && !offerSent) {
@@ -128,7 +137,7 @@ public class CaptureService extends Service {
             public void onRenegotiationNeeded() {}
             public void onAddTrack(RtpReceiver r, MediaStream[] s) {}
             public void onConnectionChange(PeerConnection.PeerConnectionState s) {
-                updateNotification(s == PeerConnection.PeerConnectionState.CONNECTED ? "LIVE whole screen on PC" : "Connection: " + s);
+                updateNotification(s == PeerConnection.PeerConnectionState.CONNECTED ? "LIVE whole screen on PC - STOP SHARING to turn off" : "Connection: " + s);
             }
         });
         RtpSender sender = pc.addTrack(track, new ArrayList<>());
@@ -145,9 +154,7 @@ public class CaptureService extends Service {
         constraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"));
         constraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"));
         pc.createOffer(new SimpleSdpObserver() {
-            @Override public void onCreateSuccess(SessionDescription sdp) {
-                pc.setLocalDescription(new SimpleSdpObserver(), sdp);
-            }
+            @Override public void onCreateSuccess(SessionDescription sdp) { pc.setLocalDescription(new SimpleSdpObserver(), sdp); }
         }, constraints);
     }
 
@@ -159,9 +166,15 @@ public class CaptureService extends Service {
                 body.put("code", code);
                 body.put("offer", pc.getLocalDescription().description);
                 body.put("phone", "Android whole screen");
-                JSONObject r = Api.post("/api/offer", body);
-                if (!r.optBoolean("ok")) {
-                    updateNotification("Pairing rejected. No match, no connect.");
+                JSONObject r = null;
+                for (int attempt = 0; attempt < 5; attempt++) {
+                    r = Api.post("/api/offer", body);
+                    if (r.optBoolean("ok")) break;
+                    updateNotification("Preparing pairing, retry " + (attempt + 1) + "...");
+                    Thread.sleep(1500);
+                }
+                if (r == null || !r.optBoolean("ok")) {
+                    updateNotification("Pairing rejected. Re-tap PC, match number, Allow Yes on PC, then start again.");
                     return;
                 }
                 updateNotification("Paired. Waiting for PC...");
@@ -183,6 +196,7 @@ public class CaptureService extends Service {
 
     @Override
     public void onDestroy() {
+        try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Exception ignored) {}
         try { if (capturer != null) capturer.stopCapture(); } catch (Exception ignored) {}
         try { if (pc != null) pc.close(); } catch (Exception ignored) {}
         try { if (source != null) source.dispose(); } catch (Exception ignored) {}
